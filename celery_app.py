@@ -7,10 +7,10 @@ if _CURR_DIR not in sys.path:
     sys.path.insert(0, _CURR_DIR)
 
 try:
-    from config import REDIS_URL
+    from config import REDIS_URL, SITE_IMAGES_POLL_INTERVAL_SECONDS
 except ImportError:
     try:
-        from scraper_bot.config import REDIS_URL
+        from scraper_bot.config import REDIS_URL, SITE_IMAGES_POLL_INTERVAL_SECONDS
     except ImportError:
         raise
 
@@ -41,7 +41,15 @@ app.conf.update(
             "task": "tasks.start_daily_scraping_batch_task",
             "schedule": crontab(hour=8, minute=0),  # Runs every day at 08:00 AM Tehran time
         },
-    }
+        "poll-site-images-for-plate-blur": {
+            "task": "tasks.poll_site_images_task",
+            "schedule": SITE_IMAGES_POLL_INTERVAL_SECONDS,
+        },
+    },
+    task_routes={
+        "tasks.poll_site_images_task": {"queue": "site_images"},
+        "tasks.process_site_image_task": {"queue": "site_images"},
+    },
 )
 
 if __name__ == "__main__":

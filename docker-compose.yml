@@ -46,7 +46,7 @@ services:
     volumes:
       - .:/app
       - /etc/localtime:/etc/localtime:ro
-    command: celery -A celery_app worker --loglevel=info --concurrency=2
+    command: celery -A celery_app worker --loglevel=info --concurrency=2 -Q site_images,celery
 
   # 3. Celery Beat (Automated Daily Scheduler - triggers daily at 08:00 AM)
   celery_beat:

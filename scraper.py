@@ -48,10 +48,13 @@ def clean_city(location_str):
     return parts[0].strip() if parts else "تهران"
 
 
-def map_transmission(val):
-    if not val:
+def map_transmission(val, fallback_text=""):
+    combined = f"{val or ''} {fallback_text or ''}".strip().lower()
+    if not combined:
         return "auto"
-    if "دنده" in val or "دستی" in val:
+    if "اتومات" in combined or "auto" in combined:
+        return "auto"
+    if "دنده" in combined or "دستی" in combined or "manual" in combined:
         return "manual"
     return "auto"
 
@@ -167,7 +170,7 @@ def parse_bama_ad(raw_ad):
         "color": detail.get("body_color") or "سفید",
         "condition": condition,
         "fuel_type": map_fuel(detail.get("fuel")),
-        "transmission": map_transmission(detail.get("transmission")),
+        "transmission": map_transmission(detail.get("transmission"), f"{trim} {detail.get('title') or ''}"),
         "body_status": map_body_status(detail.get("body_status")),
         "description": description.strip(),
         "status": "approved",
