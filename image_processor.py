@@ -261,7 +261,17 @@ def apply_top_right_watermark(cv_img, watermark_path=None, width_ratio=0.22, alp
     return cv_img
 
 
-def process_image_file(input_path, output_path, logo_path=None, watermark_path=None, conf_threshold=0.25, zoom_percent=5, max_dimension=1280):
+def process_image_file(
+    input_path,
+    output_path,
+    logo_path=None,
+    watermark_path=None,
+    conf_threshold=0.25,
+    zoom_percent=5,
+    max_dimension=1280,
+    apply_watermark=True,
+    return_meta=False,
+):
     """
     Production image processing pipeline:
     1. EXIF orientation correction.
@@ -292,6 +302,7 @@ def process_image_file(input_path, output_path, logo_path=None, watermark_path=N
             H, W = cv_img.shape[:2]
 
         result_img = cv_img.copy()
+        plate_detected = False
 
         try:
             m_cars, m_cov, m_iran, m_det = get_models()
@@ -434,6 +445,7 @@ def process_image_file(input_path, output_path, logo_path=None, watermark_path=N
 
             # If plate detected, overlay branded plate badge
             if valid_candidates:
+                plate_detected = True
                 # Select best candidate
                 best = max(valid_candidates, key=lambda c: c["score"])
                 x1, y1, x2, y2 = best["box"]
@@ -487,11 +499,18 @@ def process_image_file(input_path, output_path, logo_path=None, watermark_path=N
             logger.warning(f"Plate detection skipped or encountered error on {input_path}: {det_err}")
 
         # Step 7: Top-right watermark branding (logo.webp)
-        # Always applied on EVERY image of every ad (whether plate was detected or not)
-        result_img = apply_top_right_watermark(result_img, watermark_path=watermark_path)
+        # Applied when apply_watermark=True (default for scraped ads)
+        if apply_watermark:
+            result_img = apply_top_right_watermark(result_img, watermark_path=watermark_path)
+
+        # If neither plate nor watermark was applied (site image with no plate), skip disk export
+        if not plate_detected and not apply_watermark:
+            return (None, {"plate_detected": False}) if return_meta else None
 
         # Step 8: Export WebP / JPEG
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        out_dir = os.path.dirname(output_path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
         if output_path.lower().endswith(".webp"):
             cv2.imwrite(output_path, result_img, [int(cv2.IMWRITE_WEBP_QUALITY), 80])
         elif output_path.lower().endswith((".jpg", ".jpeg")):
@@ -499,8 +518,8 @@ def process_image_file(input_path, output_path, logo_path=None, watermark_path=N
         else:
             cv2.imwrite(output_path, result_img)
 
-        return output_path
+        return (output_path, {"plate_detected": plate_detected}) if return_meta else output_path
 
     except Exception as e:
         logger.exception(f"Error processing image {input_path}: {e}")
-        return None
+        return (None, {"plate_detected": False, "error": str(e)}) if return_meta else None

@@ -1,5 +1,7 @@
 import os
 import sys
+import uuid
+import shutil
 import logging
 
 _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -10,13 +12,33 @@ try:
     from celery_app import app
     from scraper import fetch_all_bama_ads, DEFAULT_FUEL_QUOTAS
     from publisher import publish_ad_with_processed_images
-    from config import BOT_CONFIG_ENDPOINT, INGESTION_API_KEY
+    from image_processor import process_image_file
+    from config import (
+        BOT_CONFIG_ENDPOINT,
+        INGESTION_API_KEY,
+        SITE_IMAGES_CLAIM_ENDPOINT,
+        SITE_IMAGES_COMPLETE_ENDPOINT_TEMPLATE,
+        SITE_IMAGES_FAIL_ENDPOINT_TEMPLATE,
+        SITE_IMAGES_BATCH_SIZE,
+        TEMP_IMAGE_DIR,
+        LOGO_PATH,
+    )
 except ImportError:
     try:
         from scraper_bot.celery_app import app
         from scraper_bot.scraper import fetch_all_bama_ads, DEFAULT_FUEL_QUOTAS
         from scraper_bot.publisher import publish_ad_with_processed_images
-        from scraper_bot.config import BOT_CONFIG_ENDPOINT, INGESTION_API_KEY
+        from scraper_bot.image_processor import process_image_file
+        from scraper_bot.config import (
+            BOT_CONFIG_ENDPOINT,
+            INGESTION_API_KEY,
+            SITE_IMAGES_CLAIM_ENDPOINT,
+            SITE_IMAGES_COMPLETE_ENDPOINT_TEMPLATE,
+            SITE_IMAGES_FAIL_ENDPOINT_TEMPLATE,
+            SITE_IMAGES_BATCH_SIZE,
+            TEMP_IMAGE_DIR,
+            LOGO_PATH,
+        )
     except ImportError:
         raise
 
@@ -135,5 +157,127 @@ def start_daily_scraping_batch_task(fuel_quotas=None, delay_seconds=None):
         "max_interval": max_interval,
         "total_spread_hours": total_hours
     }
+
+
+@app.task(name="tasks.poll_site_images_task")
+def poll_site_images_task():
+    """
+    Polls the main Django server for pending site-uploaded CarImage records
+    and dispatches each claimed image to the prioritized `site_images` queue.
+    """
+    headers = {"X-API-KEY": INGESTION_API_KEY}
+    try:
+        resp = requests.post(
+            SITE_IMAGES_CLAIM_ENDPOINT,
+            headers=headers,
+            json={"limit": SITE_IMAGES_BATCH_SIZE},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            logger.warning(
+                f"[Site Images] Claim endpoint returned HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+            return {"status": "error", "code": resp.status_code, "enqueued": 0}
+        data = resp.json()
+    except Exception as exc:
+        logger.warning(f"[Site Images] Failed to poll claim endpoint: {exc}")
+        return {"status": "error", "error": str(exc), "enqueued": 0}
+
+    if not data.get("enabled", False):
+        logger.debug("[Site Images] Plate blur for site images is disabled on main server.")
+        return {"status": "disabled", "enqueued": 0}
+
+    items = data.get("items") or []
+    if not items:
+        return {"status": "empty", "enqueued": 0}
+
+    for item in items:
+        process_site_image_task.apply_async(args=[item], queue="site_images")
+
+    logger.info(f"[Site Images] Enqueued {len(items)} site image(s) to 'site_images' queue.")
+    return {"status": "enqueued", "enqueued": len(items)}
+
+
+@app.task(name="tasks.process_site_image_task")
+def process_site_image_task(item):
+    """
+    Downloads a claimed site image, runs license-plate detection/covering without
+    adding a duplicate top-right watermark, and reports completion or failure
+    back to the main server. Retries are handled by the server's lease/attempts
+    state machine rather than Celery autoretry.
+    """
+    image_id = item["id"]
+    image_url = item["image_url"]
+    headers = {"X-API-KEY": INGESTION_API_KEY}
+
+    job_dir = os.path.join(TEMP_IMAGE_DIR, f"site_img_{image_id}_{uuid.uuid4().hex[:8]}")
+    os.makedirs(job_dir, exist_ok=True)
+    raw_path = os.path.join(job_dir, "input.img")
+    out_path = os.path.join(job_dir, "output.webp")
+
+    try:
+        dl_resp = requests.get(image_url, timeout=30)
+        dl_resp.raise_for_status()
+        with open(raw_path, "wb") as f:
+            f.write(dl_resp.content)
+
+        processed_path, meta = process_image_file(
+            raw_path,
+            out_path,
+            logo_path=LOGO_PATH,
+            apply_watermark=False,
+            return_meta=True,
+        )
+
+        if meta.get("error"):
+            raise RuntimeError(f"Image processing failed: {meta['error']}")
+
+        plate_detected = bool(meta.get("plate_detected"))
+        complete_url = SITE_IMAGES_COMPLETE_ENDPOINT_TEMPLATE.format(image_id=image_id)
+
+        if plate_detected:
+            if not processed_path or not os.path.exists(processed_path):
+                raise RuntimeError("Plate was detected but processed output file is missing.")
+            with open(processed_path, "rb") as f:
+                up_resp = requests.post(
+                    complete_url,
+                    headers=headers,
+                    data={"plate_detected": "true"},
+                    files={"image": (os.path.basename(processed_path), f, "image/webp")},
+                    timeout=60,
+                )
+            up_resp.raise_for_status()
+        else:
+            up_resp = requests.post(
+                complete_url,
+                headers=headers,
+                json={"plate_detected": False},
+                timeout=30,
+            )
+            up_resp.raise_for_status()
+
+        logger.info(
+            f"[Site Images] Completed image_id={image_id} (plate_detected={plate_detected})"
+        )
+        return {"status": "done", "image_id": image_id, "plate_detected": plate_detected}
+
+    except Exception as exc:
+        logger.error(f"[Site Images] Failed image_id={image_id}: {exc}")
+        fail_url = SITE_IMAGES_FAIL_ENDPOINT_TEMPLATE.format(image_id=image_id)
+        try:
+            requests.post(
+                fail_url,
+                headers=headers,
+                json={"error": str(exc)[:2000]},
+                timeout=15,
+            )
+        except Exception as fail_exc:
+            logger.warning(
+                f"[Site Images] Failed to report error for image_id={image_id}: {fail_exc}"
+            )
+        return {"status": "failed", "image_id": image_id, "error": str(exc)}
+
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
 
 

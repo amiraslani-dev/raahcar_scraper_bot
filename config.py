@@ -10,6 +10,13 @@ INGEST_ENDPOINT = f"{MAIN_SERVER_URL.rstrip('/')}/cars/api/internal/ingest/"
 BOT_CONFIG_ENDPOINT = f"{MAIN_SERVER_URL.rstrip('/')}/bot-manager/api/config/"
 INGESTION_API_KEY = os.environ.get("INGESTION_API_KEY", "raahcar-secure-bot-key-2026")
 
+# Site Images Plate Processing Settings
+SITE_IMAGES_CLAIM_ENDPOINT = f"{MAIN_SERVER_URL.rstrip('/')}/bot-manager/api/images/claim/"
+SITE_IMAGES_COMPLETE_ENDPOINT_TEMPLATE = f"{MAIN_SERVER_URL.rstrip('/')}/bot-manager/api/images/{{image_id}}/complete/"
+SITE_IMAGES_FAIL_ENDPOINT_TEMPLATE = f"{MAIN_SERVER_URL.rstrip('/')}/bot-manager/api/images/{{image_id}}/fail/"
+SITE_IMAGES_POLL_INTERVAL_SECONDS = int(os.environ.get("SITE_IMAGES_POLL_INTERVAL_SECONDS", 30))
+SITE_IMAGES_BATCH_SIZE = int(os.environ.get("SITE_IMAGES_BATCH_SIZE", 5))
+
 # Redis / Celery Broker Settings
 REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 
