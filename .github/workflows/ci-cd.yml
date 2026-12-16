@@ -159,7 +159,7 @@ jobs:
             fi
 
             echo "🐳 Building containers & recreating updated services..."
-            docker compose build --pull
+            docker compose build
             docker compose up -d --remove-orphans
 
             echo "🧹 Pruning dangling docker images to preserve VPS disk..."
