@@ -306,6 +306,8 @@ def process_image_file(
 
         try:
             m_cars, m_cov, m_iran, m_det = get_models()
+            if not apply_watermark and all(m is None for m in (m_cars, m_cov, m_iran, m_det)):
+                raise RuntimeError("No plate detection models could be loaded.")
             car_boxes = []
             candidates = []
 
@@ -497,6 +499,8 @@ def process_image_file(
 
         except Exception as det_err:
             logger.warning(f"Plate detection skipped or encountered error on {input_path}: {det_err}")
+            if not apply_watermark:
+                return (None, {"plate_detected": False, "error": str(det_err)}) if return_meta else None
 
         # Step 7: Top-right watermark branding (logo.webp)
         # Applied when apply_watermark=True (default for scraped ads)

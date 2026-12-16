@@ -232,6 +232,47 @@ class TestSiteImageCeleryTasks(unittest.TestCase):
         self.assertEqual(url, config.SITE_IMAGES_FAIL_ENDPOINT_TEMPLATE.format(image_id=44))
         self.assertIn("HTTP 502 Bad Gateway", kwargs["json"]["error"])
 
+    def test_site_image_model_load_failure_fails_loudly_and_reports_fail(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            in_path = os.path.join(tmp_dir, "in.webp")
+            out_path = os.path.join(tmp_dir, "out.webp")
+            with open(in_path, "wb") as f:
+                f.write(_create_test_image_bytes(fmt="WEBP"))
+
+            with patch.object(image_processor, "get_models", return_value=(None, None, None, None)):
+                res_path, meta = image_processor.process_image_file(
+                    in_path,
+                    out_path,
+                    apply_watermark=False,
+                    return_meta=True,
+                )
+
+            self.assertIsNone(res_path)
+            self.assertFalse(meta.get("plate_detected"))
+            self.assertIn("No plate detection models could be loaded", meta.get("error", ""))
+
+        item = {"id": 45, "car_id": 10, "image_url": "https://example.com/car45.webp"}
+        img_bytes = _create_test_image_bytes(fmt="WEBP")
+        dl_resp = MagicMock(status_code=200, content=img_bytes)
+        dl_resp.raise_for_status = MagicMock()
+        fail_resp = MagicMock(status_code=200)
+
+        with tempfile.TemporaryDirectory() as tmp_root:
+            with patch.object(tasks, "TEMP_IMAGE_DIR", tmp_root), \
+                 patch.object(tasks.requests, "get", return_value=dl_resp), \
+                 patch.object(image_processor, "get_models", return_value=(None, None, None, None)), \
+                 patch.object(tasks.requests, "post", return_value=fail_resp) as post_mock:
+                res = tasks.process_site_image_task(item)
+
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["image_id"], 45)
+            self.assertEqual(os.listdir(tmp_root), [], "Temp job directory must be cleaned up")
+
+        post_mock.assert_called_once()
+        url, kwargs = post_mock.call_args[0][0], post_mock.call_args[1]
+        self.assertEqual(url, config.SITE_IMAGES_FAIL_ENDPOINT_TEMPLATE.format(image_id=45))
+        self.assertIn("No plate detection models could be loaded", kwargs["json"]["error"])
+
 
 class TestCeleryConfigAndRouting(unittest.TestCase):
     def test_beat_schedule_and_task_routes(self):
